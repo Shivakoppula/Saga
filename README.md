@@ -15,36 +15,64 @@ A small, dependency-free Python demonstration of the Saga pattern. It compares o
 | `test_trip_saga.py` | Tests for rollback order, choreography compensation, successful booking, idempotent retries, and the non-refundable pivot. |
 | `README.md` | Project overview, workflows, and commands. |
 
-## Workflow
+## Workflows
 
-The booking sequence is Flight -> Hotel -> Cab -> Concert ticket. Flight, hotel, and cab bookings are compensatable. The concert ticket is the pivot: it is non-refundable, so it runs only after the reversible bookings succeed.
+Both examples use the same transaction order: Flight -> Hotel -> Cab -> Concert ticket. Flight, hotel, and cab bookings are compensatable. The concert ticket is the non-refundable pivot and runs only after all reversible bookings succeed. A Saga handles failures with compensating transactions rather than a shared database rollback.
 
-This is the Saga pattern: each service completes its own booking, and a later failure is handled with compensating transactions rather than a shared database rollback. In orchestration, the coordinator stops the forward workflow and compensates previously completed steps in LIFO order. The failed step itself is not compensated. For example, if hotel booking fails, the flight is cancelled; if cab booking fails, the hotel is cancelled before the flight. If the pivot booking fails before a ticket is issued, the earlier reversible bookings can still be compensated. Once the non-refundable ticket is issued, the workflow has crossed the point of no return. Any post-pivot work in an extended saga should be retryable and idempotent, rather than another step that requires undoing the ticket.
+### Orchestration Workflow
+
+`TripSagaOrchestrator` is the central coordinator. It runs each booking step sequentially, records completed steps, and, on failure, compensates completed steps in LIFO order. The failed step itself is not compensated. For example, a cab failure triggers hotel cancellation followed by flight cancellation. If a step fails before the concert ticket is issued, completed reversible steps can be compensated. Once the ticket is issued, it cannot be undone; any later work in an extended Saga should be retryable and idempotent.
 
 ```mermaid
 flowchart TD
-	Start([Trip requested]) --> Flight[Book flight]
+	Start([Trip requested]) --> Coordinator[TripSagaOrchestrator]
+	Coordinator --> Flight[Book flight]
 	Flight --> Hotel[Book hotel]
 	Hotel --> Cab[Book cab]
-	Cab -->|Success: CabBooked| Concert[Issue non-refundable concert ticket]
+	Cab -->|Success| Concert[Issue non-refundable concert ticket]
 	Concert --> Complete([Trip completed])
-	Flight -->|Failure| Failure[Booking failed]
-	Hotel -->|Failure| Failure
-	Cab -->|Failure: CabBookingFailed| Failure
-	Concert -->|Failure before ticket issuance| Failure
-	Failure --> Compensate[Compensate completed reversible bookings in reverse order]
-	Compensate --> RolledBack([Trip rolled back])
+	Flight -->|Failure| Fail[Stop forward steps]
+	Hotel -->|Failure| Fail
+	Cab -->|Failure| Fail
+	Concert -->|Failure before ticket issuance| Fail
+	Fail --> Stack[Compensate completed steps in reverse order]
+	Stack --> RolledBack([Trip rolled back])
 ```
 
-For choreography, the event sequence follows the booking and compensation labels shown above. The current choreographed example implements the cab-failure path: `CabBookingFailed` triggers hotel cancellation, then flight cancellation. It does not currently define compensation handlers for flight, hotel, or concert service failures. Orchestration uses the same booking order and performs compensations in reverse order when a step fails.
+The diagram shows the general orchestration policy: the coordinator uses its completed-step list to choose compensations. In the runnable cab-failure scenario, the actual order is cancel hotel, then cancel flight.
 
-### Orchestration
+### Choreography Workflow
 
-`TripSagaOrchestrator` runs each booking step in order and records completed steps. If a step fails, it runs compensations for completed steps in reverse order (LIFO). Idempotency keys prevent a repeated step from being applied twice within the in-memory registry.
+`TripEventBus` has no central saga coordinator. Each subscriber performs a service action and publishes the event that activates the next subscriber. The current implementation demonstrates the happy path and cab-failure compensation:
 
-### Choreography
+```mermaid
+flowchart TD
+	Start([TripRequested]) --> Flight[Book flight]
+	Flight --> FlightEvent([FlightBooked])
+	FlightEvent --> Hotel[Book hotel]
+	Hotel --> HotelEvent([HotelBooked])
+	HotelEvent --> Cab[Book cab]
+	Cab -->|Success| CabEvent([CabBooked])
+	CabEvent --> Concert[Issue non-refundable ticket]
+	Concert --> Done([ConcertBooked])
+	Cab -->|Failure| CabFailed([CabBookingFailed])
+	CabFailed --> CancelHotel[Cancel hotel]
+	CancelHotel --> HotelCancelled([HotelCancelled])
+	HotelCancelled --> CancelFlight[Cancel flight]
+	CancelFlight --> FlightCancelled([FlightCancelled])
+```
 
-`TripEventBus` routes events to subscribers without a central saga coordinator. Successful bookings publish the next event. A cab failure publishes `CabBookingFailed`, which triggers hotel cancellation followed by flight cancellation. A successful cab booking triggers the concert pivot.
+The choreography code catches cab-booking errors and publishes `CabBookingFailed`; subscribers then cancel the hotel and flight. It does not currently define compensation handlers for flight or hotel failures, or recovery for a concert-service failure.
+
+### Pattern Differences
+
+| Concern | Orchestration | Choreography |
+| --- | --- | --- |
+| Workflow control | One `TripSagaOrchestrator` decides and invokes each next step. | Each event subscriber performs its action and publishes the next event. |
+| Failure handling | The coordinator catches a step failure and walks completed steps backward. | A failure event must have subscribers that publish compensating events. |
+| Visibility | Step order and rollback stack are visible in one coordinator. | The flow is distributed across event handlers; the event log shows the path. |
+| Current demo coverage | Cab failure rolls back completed steps; a separate scenario demonstrates full success. | Cab failure triggers hotel and flight cancellation; a separate path reaches the pivot on success. |
+| Main trade-off | Easier to see and control centrally, but coordinator owns the workflow. | Loosely coupled services, but event chains and recovery paths are spread across subscribers. |
 
 ## Run
 
