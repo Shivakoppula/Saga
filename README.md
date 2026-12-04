@@ -95,25 +95,6 @@ From this directory:
 ```bash
 python3 -m unittest discover -s . -p "test_*.py" -v
 ```
-
-## Commit Workflow
-
-Configure the Git author for this repository before committing. These settings are local to this repository and do not change your global Git identity. To use the requested author name for every commit in this repository:
-
-```bash
-git config user.name "shivakoppula"
-git config user.email "your-verified-email-or-GitHub-noreply-address"
-```
-
-Replace the email placeholder in your terminal with an address you control, or your Git hosting provider's verified noreply address. Do not put passwords, access tokens, or other credentials in Git configuration or commits. Check the configured name with `git config user.name` before committing.
-
-Then stage and commit your changes:
-
-```bash
-git add README.md trip_saga_lab.py test_trip_saga.py
-git commit -m "Document saga workflow"
-```
-
 ## Security and Scope
 
 This is a local teaching example. It uses simulated services and an in-memory idempotency registry; it does not connect to airlines, hotels, payment providers, or messaging systems. No credentials are required. Do not commit API keys, passwords, tokens, personal traveler data, or production connection details. If adapting the example to real services, load secrets from an approved secret manager or environment configuration, and avoid logging sensitive values.
