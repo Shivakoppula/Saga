@@ -19,6 +19,8 @@ A small, dependency-free Python demonstration of the Saga pattern. It compares o
 
 The booking sequence is Flight -> Hotel -> Cab -> Concert ticket. Flight, hotel, and cab bookings are compensatable. The concert ticket is the pivot: it is non-refundable, so it runs only after the reversible bookings succeed.
 
+This is the Saga pattern: each service completes its own booking, and a later failure is handled with compensating transactions rather than a shared database rollback. In orchestration, the coordinator stops the forward workflow and compensates previously completed steps in LIFO order. The failed step itself is not compensated. For example, if hotel booking fails, the flight is cancelled; if cab booking fails, the hotel is cancelled before the flight. If the pivot booking fails before a ticket is issued, the earlier reversible bookings can still be compensated. Once the non-refundable ticket is issued, the workflow has crossed the point of no return. Any post-pivot work in an extended saga should be retryable and idempotent, rather than another step that requires undoing the ticket.
+
 ```mermaid
 flowchart TD
 	Start([Trip requested]) --> Flight[Book flight]
@@ -26,12 +28,15 @@ flowchart TD
 	Hotel --> Cab[Book cab]
 	Cab -->|Success: CabBooked| Concert[Issue non-refundable concert ticket]
 	Concert --> Complete([Trip completed])
-	Cab -->|Failure: CabBookingFailed| UndoHotel[Cancel hotel]
-	UndoHotel --> UndoFlight[Cancel flight]
-	UndoFlight --> RolledBack([Trip rolled back])
+	Flight -->|Failure| Failure[Booking failed]
+	Hotel -->|Failure| Failure
+	Cab -->|Failure: CabBookingFailed| Failure
+	Concert -->|Failure before ticket issuance| Failure
+	Failure --> Compensate[Compensate completed reversible bookings in reverse order]
+	Compensate --> RolledBack([Trip rolled back])
 ```
 
-For choreography, the event sequence follows the booking and compensation labels shown above. Orchestration uses the same booking order and performs compensations in reverse order when a step fails.
+For choreography, the event sequence follows the booking and compensation labels shown above. The current choreographed example implements the cab-failure path: `CabBookingFailed` triggers hotel cancellation, then flight cancellation. It does not currently define compensation handlers for flight, hotel, or concert service failures. Orchestration uses the same booking order and performs compensations in reverse order when a step fails.
 
 ### Orchestration
 
